@@ -1,32 +1,54 @@
 import streamlit as st
-from checker import extract_template_id, check_version
+from detector import TemplateDetector
 import os
 
-st.set_page_config(page_title="Template Version Checker", page_icon="📄")
-st.title("📄 Template Version Control for Engineers")
-st.write("Upload a Word or PDF document to check if you're using the latest company template.")
+st.set_page_config(
+    page_title="Template Detector",
+    page_icon="📄",
+    layout="centered"
+)
 
-uploaded_file = st.file_uploader("Choose a.docx or.pdf file", type=['docx', 'pdf'])
+st.title("📄 Outdated Template Detector")
+
+st.write(
+    "Upload a Word (.docx) or PDF document to check "
+    "whether it is using the latest approved template."
+)
+
+uploaded_file = st.file_uploader(
+    "Choose a file",
+    type=["docx", "pdf"]
+)
 
 if uploaded_file is not None:
-    file_path = "temp_file." + uploaded_file.name.split('.')[-1]
-    with open(file_path, "wb") as f:
+
+    # Save uploaded file temporarily
+    with open(uploaded_file.name, "wb") as f:
         f.write(uploaded_file.getbuffer())
 
-    with st.spinner('Scanning document...'):
-        template_id = extract_template_id(file_path)
+    detector = TemplateDetector("master.xlsx")
 
-    os.remove(file_path)
+    result = detector.detect(uploaded_file.name)
 
-    if template_id:
-        st.success(f"Found Template ID: `{template_id}`")
-        result = check_version(template_id)
-        if result["status"] == "OK":
-            st.success(result["msg"])
-        elif result["status"] == "OLD":
-            st.error(result["msg"])
-            st.button("Download Latest Template")
-        else:
-            st.warning(result["msg"])
+    st.subheader("Detection Result")
+
+    if "error" in result:
+        st.error(result["error"])
+
     else:
-        st.error("❌ Could not find Template ID in document header/footer")
+
+        st.write(f"**Template ID:** {result['template_id']}")
+        st.write(f"**Document Version:** {result['document_version']}")
+        st.write(f"**Latest Version:** {result['latest_version']}")
+
+        if result["status"] == "Latest":
+            st.success(result["message"])
+
+        elif result["status"] == "Outdated":
+            st.warning(result["message"])
+
+        else:
+            st.error(result["message"])
+
+    # Delete uploaded file
+    os.remove(uploaded_file.name)

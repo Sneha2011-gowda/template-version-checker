@@ -1,44 +1,201 @@
-import docx
-import pdfplumber
 import re
-import json
+import pandas as pd
+from docx import Document
+from PyPDF2 import PdfReader
 
-def load_master():
-    with open('master_templates.json', 'r') as f:
-        return json.load(f)
 
-def extract_template_id_word(file_path):
-    doc = docx.Document(file_path)
-    full_text = ""
-    for para in doc.paragraphs[:5]:
-        full_text += para.text + "\n"
-    for section in doc.sections:
-        if section.header.paragraphs:
-            full_text += section.header.paragraphs[0].text
-    match = re.search(r'(TPL-[A-Z0-9\-]+-V\d+)', full_text, re.IGNORECASE)
-    return match.group(1).upper() if match else None
+class TemplateDetector:
 
-def extract_template_id_pdf(file_path):
-    with pdfplumber.open(file_path) as pdf:
+    def __init__(self, master_file):
+        self.master = pd.read_excel(master_file)
+
+    # ----------------------------
+    # Read Word Document
+    # ----------------------------
+    def read_docx(self, file_path):
+
+        doc = Document(file_path)
+
         text = ""
-        for page in pdf.pages[:2]:
-            text += page.extract_text() + "\n"
-    match = re.search(r'(TPL-[A-Z0-9\-]+-V\d+)', text, re.IGNORECASE)
-    return match.group(1).upper() if match else None
 
-def extract_template_id(file_path):
-    if file_path.endswith('.docx'):
-        return extract_template_id_word(file_path)
-    elif file_path.endswith('.pdf'):
-        return extract_template_id_pdf(file_path)
-    return None
+        # Read paragraphs
+        for para in doc.paragraphs:
+            text += para.text + "\n"
 
-def check_version(template_id):
-    master = load_master()
-    if template_id not in master:
-        return {"status": "Unknown", "msg": f"❌ Template ID {template_id} not found"}
-    if master[template_id]["status"] == "Latest":
-        return {"status": "OK", "msg": f"✅ {template_id} is Latest"}
-    else:
-        latest = master[template_id]["latest"]
-        return {"status": "OLD", "msg": f"⚠️ You are using {template_id}. Latest is {latest}"}
+        # Read tables
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    text += cell.text + "\n"
+
+        # Read footer
+        for section in doc.sections:
+            footer = section.footer
+
+            for para in footer.paragraphs:
+                text += para.text + "\n"
+
+        return text
+
+    # ----------------------------
+    # Read PDF
+    # ----------------------------
+    def read_pdf(self, file_path):
+
+        reader = PdfReader(file_path)
+
+        text = ""
+
+        for page in reader.pages:
+            extracted = page.extract_text()
+
+            if extracted:
+                text += extracted + "\n"
+
+        return text
+
+    # ----------------------------
+    # Extract Template ID
+    # ----------------------------
+    def extract_template_id(self, text):
+
+        pattern = r"V-QMS-\d+"
+
+        match = re.search(pattern, text, re.IGNORECASE)
+
+        if match:
+            return match.group().upper()
+
+        return None
+
+    # ----------------------------
+    # Extract Version
+    # ----------------------------
+    # def extract_version(self, text):
+
+    #     pattern = r"Version\s*:?\s*(\d+\.\d+)"
+
+    #     match = re.search(pattern, text, re.IGNORECASE)
+
+    #     if match:
+    #         return match.group(1)
+
+    #     return None
+    def extract_version(self, text):
+
+        pattern = r"Version\s*:?\s*(\d+\.\d+)"
+
+        matches = re.findall(pattern, text, re.IGNORECASE)
+
+        # print("All versions found:", matches)
+
+        if matches:
+            return matches[-1]   # Last occurrence
+
+        return None
+    # ----------------------------
+    # Check Master Excel
+    # ----------------------------
+    def check_template(self, template_id, document_version):
+
+        row = self.master[
+            self.master["TemplateID"] == template_id
+        ]
+
+        if row.empty:
+            return {
+                "status": "Not Found",
+                "message": "Template ID not found in master list."
+            }
+
+        row = row.iloc[0]
+
+        latest_version = float(row["Version"])
+        document_version = float(document_version)
+        excel_status = row["Status"]
+
+        # If template itself is obsolete/withdrawn
+        if excel_status.lower() in ["withdrawn", "superseded", "obsolete"]:
+
+            return {
+                "template_id": template_id,
+                "document_version": document_version,
+                "latest_version": latest_version,
+                "status": excel_status,
+                "message": f"Template has been {excel_status}."
+            }
+
+        # Compare versions
+        if document_version == latest_version:
+
+            status = "Latest"
+
+            message = "Template is up-to-date."
+
+        else:
+
+            status = "Outdated"
+
+            message = (
+                f"Template is outdated. "
+                f"Latest version is {latest_version}."
+            )
+
+        return {
+        "template_id": template_id,
+        "document_version": str(document_version),
+        "latest_version": str(latest_version),
+        "status": status,
+        "message": message
+        }
+
+    # ----------------------------
+    # Detect Automatically
+    # ----------------------------
+    def detect(self, file_path):
+
+        if file_path.lower().endswith(".docx"):
+
+            text = self.read_docx(file_path)
+            # print(text)
+
+        elif file_path.lower().endswith(".pdf"):
+
+            text = self.read_pdf(file_path)
+
+        else:
+
+            return {
+                "error": "Unsupported file format."
+            }
+
+        template_id = self.extract_template_id(text)
+
+        if not template_id:
+            return {
+                "error": "Template ID not found."
+            }
+
+        version = self.extract_version(text)
+
+        if not version:
+            return {
+                "error": "Version not found."
+            }
+
+        result = self.check_template(template_id, version)
+
+        return result
+
+
+# ----------------------------
+# Main Program
+# ----------------------------
+
+if __name__ == "__main__":
+
+    detector = TemplateDetector("master.xlsx")
+
+    result = detector.detect("sample.docx")
+
+    print(result)
